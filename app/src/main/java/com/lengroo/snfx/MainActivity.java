@@ -120,9 +120,11 @@ public class MainActivity extends Activity {
         ttsCtl.setLineLevel(prefs.getInt("line_space", 1));
         readSeen("seen_hot", seenHot);
 
-        ensurePools(mode);
+        ensurePools(0);
+        ensurePools(1);
         reloadImported();
         rebuildPools();
+        migratePoolIndices();
         startUi(savedInstanceState);
         // 提醒开着的话，把闹钟重新约一遍（重启 / 强行停止后闹钟会丢）。
         if (prefs.getBoolean("reminder_on", false)) ReminderReceiver.schedule(this);
@@ -456,35 +458,55 @@ public class MainActivity extends Activity {
         }
     }
 
-    void shiftAllSetsAfterDelete(int removed) {
-        shiftSetAfterDelete(seenOwn, removed);
-        shiftSetAfterDelete(seenHot, removed);
-        shiftSetAfterDelete(favOwn, removed);
-        shiftSetAfterDelete(favHot, removed);
-    }
-
-    void removeFromAllSets(int from) {
-        removeFrom(seenOwn, from);
-        removeFrom(seenHot, from);
-        removeFrom(favOwn, from);
-        removeFrom(favHot, from);
-    }
-
-    private void removeFrom(Set<Integer> set, int from) {
-        List<Integer> drop = new ArrayList<Integer>();
-        for (Integer v : set) {
-            if (v >= from) drop.add(v);
+    /**
+     * 删导入文案后只修正当前池的已看/收藏。两池下标互相独立，
+     * 拿当前池的下标去 shift 另一池会把另一池的收藏整体错位。
+     */
+    void shiftCurrentPoolSetsAfterDelete(int removed) {
+        if (mode == 0) {
+            QuoteRepo.shiftAfterDelete(seenOwn, removed);
+            QuoteRepo.shiftAfterDelete(favOwn, removed);
+        } else {
+            QuoteRepo.shiftAfterDelete(seenHot, removed);
+            QuoteRepo.shiftAfterDelete(favHot, removed);
         }
-        set.removeAll(drop);
     }
 
-    private void shiftSetAfterDelete(Set<Integer> set, int removed) {
-        List<Integer> list = new ArrayList<Integer>(set);
-        set.clear();
-        for (Integer v : list) {
-            if (v < removed) set.add(v);
-            else if (v > removed) set.add(v - 1);
+    /** 清空导入文案后只清当前池导入段的已看/收藏，另一池不动。 */
+    void removeFromCurrentPoolSets(int from) {
+        if (mode == 0) {
+            QuoteRepo.removeFrom(seenOwn, from);
+            QuoteRepo.removeFrom(favOwn, from);
+        } else {
+            QuoteRepo.removeFrom(seenHot, from);
+            QuoteRepo.removeFrom(favHot, from);
         }
+    }
+
+    /**
+     * 启动时清洗已看/收藏下标：内置池长度变过（发版增删文案）就把导入段
+     * 下标整体平移，再删掉越界项。基线长度存 prefs，首次记录不迁移。
+     */
+    private void migratePoolIndices() {
+        boolean changed = migrateOnePool("pool_base_own", baseOwn.length, seenOwn, favOwn, own.length);
+        changed |= migrateOnePool("pool_base_hot", baseHot.length, seenHot, favHot, hot.length);
+        if (changed) persistAllSets();
+    }
+
+    private boolean migrateOnePool(String key, int baseLen, Set<Integer> seen,
+                                   Set<Integer> fav, int poolLen) {
+        int oldBase = prefs.getInt(key, -1);
+        boolean changed = false;
+        if (oldBase >= 0 && oldBase != baseLen) {
+            QuoteRepo.shiftForBaseChange(seen, oldBase, baseLen);
+            QuoteRepo.shiftForBaseChange(fav, oldBase, baseLen);
+            changed = true;
+        }
+        if (oldBase != baseLen) prefs.edit().putInt(key, baseLen).apply();
+        int before = seen.size() + fav.size();
+        QuoteRepo.pruneToPool(seen, poolLen);
+        QuoteRepo.pruneToPool(fav, poolLen);
+        return changed || seen.size() + fav.size() != before;
     }
 
     void persistAllSets() {
@@ -616,6 +638,9 @@ public class MainActivity extends Activity {
             }
         } else {
             Set<Integer> seen = mode == 0 ? seenOwn : seenHot;
+            // 先清洗越界下标（旧数据/池子缩水），否则 size 会虚高、
+            // 未看数算错，最后找不到 idx 把 -1 计入已看。
+            QuoteRepo.pruneToPool(seen, pool.length);
             if (seen.size() >= pool.length) {
                 // A full round is done; start a fresh one and say so.
                 seen.clear();
@@ -635,6 +660,7 @@ public class MainActivity extends Activity {
                     k--;
                 }
             }
+            if (idx < 0) idx = 0; // 清洗后理论上不会发生，兜底不让 -1 落盘
             seen.add(idx);
         }
 
@@ -679,7 +705,7 @@ public class MainActivity extends Activity {
         history.remove(history.size() - 1);
         int prev = history.get(history.size() - 1);
         String[] pool = mode == 0 ? own : hot;
-        if (prev >= pool.length) {
+        if (prev < 0 || prev >= pool.length) {
             history.clear();
             return;
         }
@@ -1355,26 +1381,54 @@ public class MainActivity extends Activity {
     }
 
     String buildBackupJson() {
-        return Backup.toJson(prefs, seenOwn, seenHot, favOwn, favHot);
+        reloadImported();
+        return Backup.toJson(prefs, seenOwn, seenHot, favOwn, favHot,
+                new String[][]{impOwn, impOwnEn, impHot, impHotEn});
     }
 
     boolean applyBackupJson(String json) {
+        int oldTheme = prefs.getInt("theme_mode", ThemeKit.THEME_SYSTEM);
         SharedPreferences.Editor ed = prefs.edit();
-        if (!Backup.apply(json, ed, seenOwn, seenHot, favOwn, favHot)) return false;
+        String[][] custom = new String[4][];
+        if (!Backup.apply(json, prefs, ed, seenOwn, seenHot, favOwn, favHot, custom)) {
+            return false;
+        }
+        // 备份带导入文案就写回四个文件；旧备份没有则不动现有文件。
+        String[] files = {"custom_own.txt", "custom_own_en.txt",
+                "custom_hot.txt", "custom_hot_en.txt"};
+        try {
+            for (int i = 0; i < files.length; i++) {
+                if (custom[i] != null) {
+                    writeCustom(files[i], java.util.Arrays.asList(custom[i]));
+                }
+            }
+        } catch (Throwable t) {
+            return false;
+        }
         mode = prefs.getInt("mode", 0);
+        randomMode = prefs.getBoolean("random_mode", false);
         countOwn = prefs.getInt("count_own", 0);
         countHot = prefs.getInt("count_hot", 0);
         ttsCtl.setSpeakEnglish(prefs.getBoolean("speak_en", false));
         ttsCtl.setTextSizeLevel(prefs.getInt("text_size", 1));
         ttsCtl.setLineLevel(prefs.getInt("line_space", 1));
-        ensurePools(mode);
+        ensurePools(0);
+        ensurePools(1);
+        reloadImported();
         rebuildPools();
+        migratePoolIndices();
+        // 提醒与胶囊按恢复后的设置重新约/取消。
+        if (prefs.getBoolean("reminder_on", false)) ReminderReceiver.schedule(this);
+        else ReminderReceiver.cancel(this);
+        ReminderReceiver.scheduleCapsule(this);
         int len = (mode == 0 ? own : hot).length;
         currentIndex = Math.max(0, Math.min(currentIndex, Math.max(0, len - 1)));
         ttsCtl.applyTypography(this);
         refreshLabels();
         if (len > 0) renderIndex(currentIndex);
         checkCapsule();
+        // 主题在 onCreate 时定，恢复后变了就重建界面。
+        if (prefs.getInt("theme_mode", ThemeKit.THEME_SYSTEM) != oldTheme) recreate();
         return true;
     }
 

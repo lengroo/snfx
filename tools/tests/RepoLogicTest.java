@@ -69,6 +69,44 @@ public class RepoLogicTest {
 
         check("空记录 = 0", QuoteRepo.streakFrom(new LinkedHashMap<String, Integer>(), 2026, 11, 23) == 0);
 
+        // parseSeen 清洗：负数与越界下标不进集合
+        check("parseSeen 丢负数", QuoteRepo.parseSeen("-1,0,2,-5").size() == 2);
+        check("parseSeen 带池长丢越界",
+                QuoteRepo.parseSeen("0,3,99,-2", 4).equals(QuoteRepo.parseSeen("0,3")));
+        Set<Integer> dirty = QuoteRepo.parseSeen("-1,1,50");
+        QuoteRepo.pruneToPool(dirty, 10);
+        check("pruneToPool 只留界内", dirty.size() == 1 && dirty.contains(1));
+
+        // 跨池删除：删原创池导入文案，热门池集合必须原样不动
+        Set<Integer> seenOwn = QuoteRepo.parseSeen("0,5,9");
+        Set<Integer> favOwn = QuoteRepo.parseSeen("5,7");
+        Set<Integer> seenHot = QuoteRepo.parseSeen("5,6,9");
+        Set<Integer> favHot = QuoteRepo.parseSeen("9");
+        QuoteRepo.shiftAfterDelete(seenOwn, 5);
+        QuoteRepo.shiftAfterDelete(favOwn, 5);
+        check("删后本池已看修正", seenOwn.equals(QuoteRepo.parseSeen("0,8")));
+        check("删后本池收藏修正", favOwn.equals(QuoteRepo.parseSeen("6")));
+        check("删后另一池已看不动", seenHot.equals(QuoteRepo.parseSeen("5,6,9")));
+        check("删后另一池收藏不动", favHot.equals(QuoteRepo.parseSeen("9")));
+
+        // 清空导入：只砍本池导入段
+        Set<Integer> clearOwn = QuoteRepo.parseSeen("1,10,12");
+        Set<Integer> clearHot = QuoteRepo.parseSeen("1,10,12");
+        QuoteRepo.removeFrom(clearOwn, 10);
+        check("清空只砍本池导入段", clearOwn.equals(QuoteRepo.parseSeen("1")));
+        check("清空另一池不动", clearHot.equals(QuoteRepo.parseSeen("1,10,12")));
+
+        // 内置池基线变化：导入段平移，内置段不动
+        Set<Integer> mig = QuoteRepo.parseSeen("2,10,12");
+        QuoteRepo.shiftForBaseChange(mig, 10, 13);
+        check("基线变长导入段后移", mig.equals(QuoteRepo.parseSeen("2,13,15")));
+        Set<Integer> mig2 = QuoteRepo.parseSeen("2,10,12");
+        QuoteRepo.shiftForBaseChange(mig2, 10, 8);
+        check("基线变短导入段前移", mig2.equals(QuoteRepo.parseSeen("2,8,10")));
+        Set<Integer> mig3 = QuoteRepo.parseSeen("2,10");
+        QuoteRepo.shiftForBaseChange(mig3, 10, 10);
+        check("基线不变不迁移", mig3.equals(QuoteRepo.parseSeen("2,10")));
+
         System.out.println("通过 " + pass + " / 失败 " + fail);
         if (fail > 0) System.exit(1);
     }

@@ -41,18 +41,70 @@ public final class QuoteRepo {
         return new String[0];
     }
 
-    /** 纯函数："1,3,7" → {1,3,7}，非法项忽略。 */
+    /** 纯函数："1,3,7" → {1,3,7}，非法项与负数忽略（负数不是合法下标）。 */
     public static java.util.LinkedHashSet<Integer> parseSeen(String s) {
         java.util.LinkedHashSet<Integer> out = new java.util.LinkedHashSet<Integer>();
         if (s == null || s.length() == 0) return out;
         String[] parts = s.split(",");
         for (int i = 0; i < parts.length; i++) {
             try {
-                out.add(Integer.parseInt(parts[i].trim()));
+                int v = Integer.parseInt(parts[i].trim());
+                if (v >= 0) out.add(v);
             } catch (Throwable ignored) {
             }
         }
         return out;
+    }
+
+    /** 纯函数：同 parseSeen，但只保留 [0, poolLen) 内的下标。 */
+    public static java.util.LinkedHashSet<Integer> parseSeen(String s, int poolLen) {
+        java.util.LinkedHashSet<Integer> out = parseSeen(s);
+        pruneToPool(out, poolLen);
+        return out;
+    }
+
+    /** 纯函数：原地删掉越界下标（负数或 >= poolLen）。池子缩水/旧数据污染时清洗用。 */
+    public static void pruneToPool(Set<Integer> set, int poolLen) {
+        Iterator<Integer> it = set.iterator();
+        while (it.hasNext()) {
+            int v = it.next().intValue();
+            if (v < 0 || v >= poolLen) it.remove();
+        }
+    }
+
+    /** 纯函数：删掉下标 removed 后修正集合——等于它的去掉，大于它的减一。只作用于传入的集合。 */
+    public static void shiftAfterDelete(Set<Integer> set, int removed) {
+        java.util.List<Integer> list = new java.util.ArrayList<Integer>(set);
+        set.clear();
+        for (Integer v : list) {
+            if (v.intValue() < removed) set.add(v);
+            else if (v.intValue() > removed) set.add(v.intValue() - 1);
+        }
+    }
+
+    /** 纯函数：删掉所有 >= from 的下标（清空导入文案时用）。只作用于传入的集合。 */
+    public static void removeFrom(Set<Integer> set, int from) {
+        Iterator<Integer> it = set.iterator();
+        while (it.hasNext()) {
+            if (it.next().intValue() >= from) it.remove();
+        }
+    }
+
+    /**
+     * 纯函数：内置池长度从 oldBase 变到 newBase 时修正下标。
+     * 导入文案接在内置池后面，基线变了导入段下标整体平移 delta；
+     * 内置段下标（< oldBase）不动。平移后变负的丢弃。
+     * 内置文案若被重排/中间删改则无从迁移，这里只保证不崩、不串到导入段。
+     */
+    public static void shiftForBaseChange(Set<Integer> set, int oldBase, int newBase) {
+        int delta = newBase - oldBase;
+        if (delta == 0) return;
+        java.util.List<Integer> list = new java.util.ArrayList<Integer>(set);
+        set.clear();
+        for (Integer v : list) {
+            int nv = v.intValue() >= oldBase ? v.intValue() + delta : v.intValue();
+            if (nv >= 0) set.add(nv);
+        }
     }
 
     /** 纯函数：集合 → "1,3,7"（按迭代顺序）。 */

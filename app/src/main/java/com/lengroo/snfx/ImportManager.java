@@ -202,7 +202,7 @@ public final class ImportManager {
             Toast.makeText(a, "删除失败", Toast.LENGTH_SHORT).show();
             return;
         }
-        a.shiftAllSetsAfterDelete(globalIdx);
+        a.shiftCurrentPoolSetsAfterDelete(globalIdx);
         a.persistAllSets();
         a.reloadImported();
         a.rebuildPools();
@@ -226,7 +226,7 @@ public final class ImportManager {
             Toast.makeText(a, "清空失败", Toast.LENGTH_SHORT).show();
             return;
         }
-        a.removeFromAllSets(baseLen);
+        a.removeFromCurrentPoolSets(baseLen);
         a.persistAllSets();
         a.reloadImported();
         a.rebuildPools();
